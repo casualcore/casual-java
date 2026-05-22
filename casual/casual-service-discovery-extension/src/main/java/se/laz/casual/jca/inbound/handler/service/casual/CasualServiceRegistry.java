@@ -7,7 +7,9 @@
 package se.laz.casual.jca.inbound.handler.service.casual;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-
+import se.laz.casual.info.CasualInfo;
+import se.laz.casual.info.Order;
+import se.laz.casual.info.Service;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +42,11 @@ public final class CasualServiceRegistry
     public void register( CasualServiceMetaData metaData )
     {
         serviceMetaData.put( metaData.getServiceName(), metaData );
+        // Add inbound service to local storage:
+        CasualInfo.addService(
+                new Service.Builder().name(metaData.getServiceName()).order( Order.SEQUENTIAL )
+                        .category(metaData.getServiceCategory()).jndiName( metaData.getJndiName().orElse( "" ) ).build()
+        );
     }
 
     public void register( CasualServiceEntry entry )
