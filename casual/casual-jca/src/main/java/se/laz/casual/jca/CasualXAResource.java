@@ -56,23 +56,33 @@ public class CasualXAResource implements XAResource
             flags = Flag.of(XAFlags.TMONEPHASE);
         }
         LOG.finest(() -> String.format("trying to commit, xid: %s ( %s ) onePhase?%b", PrettyPrinter.casualStringify(xid), xid, onePhaseCommit));
-        CasualTransactionResourceCommitRequestMessage commitRequest =
-            CasualTransactionResourceCommitRequestMessage.of(UUID.randomUUID(), xid, resourceManagerId, flags);
-        CasualNWMessage<CasualTransactionResourceCommitRequestMessage> requestEnvelope = CasualNWMessageImpl.of(UUID.randomUUID(), commitRequest);
-        CompletableFuture<CasualNWMessage<CasualTransactionResourceCommitReplyMessage>> replyEnvelopeFuture = casualManagedConnection.getNetworkConnection().request(requestEnvelope);
+        try
+        {
+            CasualTransactionResourceCommitRequestMessage commitRequest =
+                CasualTransactionResourceCommitRequestMessage.of(UUID.randomUUID(), xid, resourceManagerId, flags);
+            CasualNWMessage<CasualTransactionResourceCommitRequestMessage> requestEnvelope = CasualNWMessageImpl.of(UUID.randomUUID(), commitRequest);
+            CompletableFuture<CasualNWMessage<CasualTransactionResourceCommitReplyMessage>> replyEnvelopeFuture = casualManagedConnection.getNetworkConnection().request(requestEnvelope);
 
-        CasualNWMessage<CasualTransactionResourceCommitReplyMessage> replyEnvelope = replyEnvelopeFuture.join();
-        CasualTransactionResourceCommitReplyMessage replyMsg = replyEnvelope.getMessage();
-        throwWhenTransactionErrorCode(replyMsg.getTransactionReturnCode());
-        LOG.finest(() -> String.format("commited, xid: %s ( %s )", PrettyPrinter.casualStringify(xid), xid));
+            CasualNWMessage<CasualTransactionResourceCommitReplyMessage> replyEnvelope = replyEnvelopeFuture.join();
+            CasualTransactionResourceCommitReplyMessage replyMsg = replyEnvelope.getMessage();
+            throwWhenTransactionErrorCode(replyMsg.getTransactionReturnCode());
+            LOG.finest(() -> String.format("commited, xid: %s ( %s )", PrettyPrinter.casualStringify(xid), xid));
+        }
+        finally
+        {
+            CasualResourceManager.getInstance().remove(ResourceId.of(casualManagedConnection), xid);
+        }
     }
 
     /**
-     * Removes the
+     * Ends the work performed on behalf of a transaction branch.
+     *
+     * <p>This disassociates the connection from {@code xid} while keeping the branch registered
+     * as pending in {@link CasualResourceManager} until two-phase commit completes.
      *
      * @param xid transaction id
-     * @param flag - TMSUCCESS, TMFAIL, or TMSUSPEND.
-     * @throws XAException if end fails.
+     * @param flag {@code TMSUCCESS}, {@code TMFAIL}, or {@code TMSUSPEND}
+     * @throws XAException if {@code flag} is not supported
      */
     @Override
     // java:S1301 - opinionated and, in this case - wrong
@@ -80,7 +90,6 @@ public class CasualXAResource implements XAResource
     public void end(Xid xid, int flag) throws XAException
     {
         LOG.finest(()-> String.format("end, xid: %s (%s) flag: %d, %s ", PrettyPrinter.casualStringify(xid), xid, flag, XAFlags.unmarshall(flag)));
-        CasualResourceManager.getInstance().remove(ResourceId.of(casualManagedConnection), xid);
         disassociate();
         XAFlags f = XAFlags.unmarshall(flag);
         switch(f)
@@ -128,6 +137,7 @@ public class CasualXAResource implements XAResource
     {
         if (isReadOnly())
         {
+            CasualResourceManager.getInstance().remove(ResourceId.of(casualManagedConnection), xid);
             return XAResource.XA_RDONLY;
         }
         LOG.finest(() -> String.format("trying to prepare, xid: %s ( %s )", PrettyPrinter.casualStringify(xid), xid));
@@ -138,9 +148,14 @@ public class CasualXAResource implements XAResource
 
         CasualNWMessage<CasualTransactionResourcePrepareReplyMessage> replyEnvelope = replyEnvelopeFuture.join();
         CasualTransactionResourcePrepareReplyMessage replyMsg = replyEnvelope.getMessage();
-        throwWhenTransactionErrorCode(replyMsg.getTransactionReturnCode());
-        LOG.finest(() -> String.format("prepared, xid: %s ( %s ), XA_RDONLY: %b", PrettyPrinter.casualStringify(xid), xid, XAReturnCode.XA_RDONLY == replyMsg.getTransactionReturnCode()));
-        return replyMsg.getTransactionReturnCode().getId();
+        XAReturnCode returnCode = replyMsg.getTransactionReturnCode();
+        if (isTerminalPrepareReturnCode(returnCode))
+        {
+            CasualResourceManager.getInstance().remove(ResourceId.of(casualManagedConnection), xid);
+        }
+        throwWhenTransactionErrorCode(returnCode);
+        LOG.finest(() -> String.format("prepared, xid: %s ( %s ), XA_RDONLY: %b", PrettyPrinter.casualStringify(xid), xid, XAReturnCode.XA_RDONLY == returnCode));
+        return returnCode.getId();
     }
 
     @Override
@@ -153,16 +168,23 @@ public class CasualXAResource implements XAResource
     public void rollback(Xid xid) throws XAException
     {
         LOG.finest(() -> String.format("trying to rollback, xid: %s ( %s )", PrettyPrinter.casualStringify(xid), xid));
-        Flag<XAFlags> flags = Flag.of(XAFlags.TMNOFLAGS);
-        CasualTransactionResourceRollbackRequestMessage request =
-                CasualTransactionResourceRollbackRequestMessage.of(UUID.randomUUID(), xid, resourceManagerId, flags);
-        CasualNWMessage<CasualTransactionResourceRollbackRequestMessage> requestEnvelope = CasualNWMessageImpl.of(UUID.randomUUID(), request);
-        CompletableFuture<CasualNWMessage<CasualTransactionResourceRollbackReplyMessage>> replyEnvelopeFuture = casualManagedConnection.getNetworkConnection().request(requestEnvelope);
+        try
+        {
+            Flag<XAFlags> flags = Flag.of(XAFlags.TMNOFLAGS);
+            CasualTransactionResourceRollbackRequestMessage request =
+                    CasualTransactionResourceRollbackRequestMessage.of(UUID.randomUUID(), xid, resourceManagerId, flags);
+            CasualNWMessage<CasualTransactionResourceRollbackRequestMessage> requestEnvelope = CasualNWMessageImpl.of(UUID.randomUUID(), request);
+            CompletableFuture<CasualNWMessage<CasualTransactionResourceRollbackReplyMessage>> replyEnvelopeFuture = casualManagedConnection.getNetworkConnection().request(requestEnvelope);
 
-        CasualNWMessage<CasualTransactionResourceRollbackReplyMessage> replyEnvelope = replyEnvelopeFuture.join();
-        CasualTransactionResourceRollbackReplyMessage replyMsg = replyEnvelope.getMessage();
-        throwWhenTransactionErrorCode(replyMsg.getTransactionReturnCode());
-        LOG.finest(() ->  String.format("rolled, xid: %s ( %s )", PrettyPrinter.casualStringify(xid), xid));
+            CasualNWMessage<CasualTransactionResourceRollbackReplyMessage> replyEnvelope = replyEnvelopeFuture.join();
+            CasualTransactionResourceRollbackReplyMessage replyMsg = replyEnvelope.getMessage();
+            throwWhenTransactionErrorCode(replyMsg.getTransactionReturnCode());
+            LOG.finest(() ->  String.format("rolled, xid: %s ( %s )", PrettyPrinter.casualStringify(xid), xid));
+        }
+        finally
+        {
+            CasualResourceManager.getInstance().remove(ResourceId.of(casualManagedConnection), xid);
+        }
     }
 
     @Override
@@ -217,6 +239,27 @@ public class CasualXAResource implements XAResource
     public boolean isReadOnly()
     {
         return readOnly;
+    }
+
+    /**
+     * Returns whether an {@code xa_prepare} return code ends the branch without phase 2.
+     *
+     * <p>Per the X/Open XA specification, {@code XA_RDONLY} and {@code XA_RB*}
+     * ({@code XA_RBBASE..XA_RBEND}) transition the branch directly to non-existent so the
+     * transaction manager omits phase-2 {@code commit}/{@code rollback}. {@code XAER_NOTA}
+     * indicates the RM has no record of the branch, and transaction managers (such as Narayana)
+     * likewise skip phase-2 {@code rollback}. Other codes ({@code XA_OK}, {@code XAER_INVAL},
+     * {@code XAER_PROTO}, {@code XAER_RMERR}, {@code XAER_RMFAIL}) still proceed to phase 2.
+     *
+     * @param returnCode the prepare return code from the remote resource manager
+     * @return {@code true} if no phase-2 {@code commit} or {@code rollback} will follow
+     */
+    private static boolean isTerminalPrepareReturnCode(XAReturnCode returnCode)
+    {
+        int code = returnCode.getId();
+        return returnCode == XAReturnCode.XA_RDONLY
+                || returnCode == XAReturnCode.XAER_NOTA
+                || (code >= XAException.XA_RBBASE && code <= XAException.XA_RBEND);
     }
 
     // java:S1301 - opinionated and, in this case - wrong

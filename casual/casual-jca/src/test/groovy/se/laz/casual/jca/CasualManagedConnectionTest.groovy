@@ -12,16 +12,21 @@ import jakarta.resource.spi.CommException
 import jakarta.resource.spi.ConnectionEvent
 import jakarta.resource.spi.ConnectionEventListener
 import se.laz.casual.api.flags.XAFlags
+import se.laz.casual.api.xa.XAReturnCode
 import se.laz.casual.api.xa.XID
 import se.laz.casual.internal.network.NetworkConnection
 import se.laz.casual.jca.pool.NetworkConnectionPool
 import se.laz.casual.jca.pool.NetworkPoolHandler
 import se.laz.casual.network.outbound.NettyNetworkConnection
+import se.laz.casual.network.protocol.messages.CasualNWMessageImpl
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourceRollbackReplyMessage
 import spock.lang.Shared
 import spock.lang.Specification
 
 import javax.transaction.xa.XAResource
 import javax.transaction.xa.Xid
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
 
 class CasualManagedConnectionTest extends Specification
 {
@@ -190,16 +195,30 @@ class CasualManagedConnectionTest extends Specification
     def "GetCurrentXid XAResource exists and returns XAResource XID."()
     {
         setup:
-        Xid xid = XID.NULL_XID
+        Xid xid = XID.of('global-tx'.getBytes(StandardCharsets.UTF_8), 'branch-1'.getBytes(StandardCharsets.UTF_8), 0)
         CasualXAResource resource = instance.getXAResource()
+        CasualNWMessageImpl<CasualTransactionResourceRollbackReplyMessage> rollbackReply = CasualNWMessageImpl.of(
+                UUID.randomUUID(),
+                CasualTransactionResourceRollbackReplyMessage.of(UUID.randomUUID(), xid, 0, XAReturnCode.XA_OK)
+        )
+
         when:
         resource.start( xid, 0 )
         then:
         instance.getCurrentXid() == xid
+        instance.getCurrentXid() != XID.NULL_XID
         CasualResourceManager.getInstance().hasPending()
+
         when:
         resource.end(xid, XAFlags.TMSUCCESS.value)
         then:
+        instance.getCurrentXid() == XID.NULL_XID
+        CasualResourceManager.getInstance().hasPending()
+
+        when:
+        resource.rollback(xid)
+        then:
+        1 * instance.networkConnection.request(_) >> CompletableFuture.completedFuture(rollbackReply)
         !CasualResourceManager.getInstance().hasPending()
     }
 
