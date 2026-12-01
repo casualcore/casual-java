@@ -6,6 +6,7 @@
 
 package se.laz.casual.jca
 
+import se.laz.casual.api.xa.XAReturnCode
 import se.laz.casual.api.xa.XID
 import se.laz.casual.config.ConfigurationOptions
 import se.laz.casual.config.ConfigurationService
@@ -13,12 +14,20 @@ import se.laz.casual.config.ReverseOutbound
 import se.laz.casual.jca.pool.NetworkConnectionPool
 import se.laz.casual.jca.pool.NetworkPoolHandler
 import se.laz.casual.network.outbound.NettyNetworkConnection
+import se.laz.casual.network.protocol.messages.CasualNWMessageImpl
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourceCommitReplyMessage
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourceCommitRequestMessage
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourcePrepareReplyMessage
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourcePrepareRequestMessage
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourceRollbackReplyMessage
+import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourceRollbackRequestMessage
 import spock.lang.Specification
 
 import javax.transaction.xa.XAException
 import javax.transaction.xa.XAResource
 import javax.transaction.xa.Xid
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
 
 class CasualXAResourceReverseOutboundTest extends Specification
 {
@@ -29,11 +38,9 @@ class CasualXAResourceReverseOutboundTest extends Specification
     Xid xidB
     CasualManagedConnectionFactory reverseMcf
     NetworkConnectionPool reversePool
-    Map<CasualXAResource, Xid> startedResources = [:]
 
     def setup()
     {
-        NetworkPoolHandler.getInstance().@pools.clear()
         poolName = "reverse-xa-pool-${UUID.randomUUID()}"
         ConfigurationService.setConfiguration(
                 ConfigurationOptions.CASUAL_REVERSE_OUTBOUND_INSTANCES,
@@ -46,14 +53,8 @@ class CasualXAResourceReverseOutboundTest extends Specification
         xidB = XID.of('global-tx-1'.getBytes(StandardCharsets.UTF_8), 'branch-b'.getBytes(StandardCharsets.UTF_8), 0)
 
         reversePool = NetworkPoolHandler.getInstance().getOrCreateReversePool(poolName)
-        reversePool.addConnectionForReversePool(Mock(NettyNetworkConnection) {
-            getDomainId() >> domainA
-            isActive() >> true
-        })
-        reversePool.addConnectionForReversePool(Mock(NettyNetworkConnection) {
-            getDomainId() >> domainB
-            isActive() >> true
-        })
+        reversePool.addConnectionForReversePool(createReverseConnectionMock(domainA))
+        reversePool.addConnectionForReversePool(createReverseConnectionMock(domainB))
 
         reverseMcf = new CasualManagedConnectionFactory()
         reverseMcf.setHostName('reverse')
@@ -63,17 +64,6 @@ class CasualXAResourceReverseOutboundTest extends Specification
 
     def cleanup()
     {
-        startedResources.each { resource, xid ->
-            try
-            {
-                resource.end(xid, XAResource.TMSUCCESS)
-            }
-            catch (Exception ignored)
-            {
-                // Best-effort cleanup when a test fails mid-transaction.
-            }
-        }
-        startedResources.clear()
         ConfigurationService.setConfiguration(ConfigurationOptions.CASUAL_REVERSE_OUTBOUND_INSTANCES, [])
         NetworkPoolHandler.getInstance().@pools.clear()
     }
@@ -147,7 +137,7 @@ class CasualXAResourceReverseOutboundTest extends Specification
         !normalXa.isSameRM(reverseXa)
     }
 
-    def 'reverse outbound start and end track pending transaction branches per pinned domain'()
+    def 'reverse outbound start, end, and 2PC track pending transaction branches per pinned domain'()
     {
         given:
         CasualManagedConnection mcA1 = reverseMcf.createManagedConnection(null, CasualRequestInfo.of(domainA)) as CasualManagedConnection
@@ -165,9 +155,7 @@ class CasualXAResourceReverseOutboundTest extends Specification
 
         when: 'distinct branch XIDs for the same global transaction are started on two reverse outbound domains'
         xaA1.start(xidA, XAResource.TMNOFLAGS)
-        startedResources[xaA1] = xidA
         xaB.start(xidB, XAResource.TMNOFLAGS)
-        startedResources[xaB] = xidB
 
         then: 'each branch is tracked solely under its own pinned domain'
         noExceptionThrown()
@@ -184,16 +172,26 @@ class CasualXAResourceReverseOutboundTest extends Specification
         XAException duplicate = thrown()
         duplicate.errorCode == XAException.XAER_DUPID
 
-        when: 'ending domainA leaves domainB pending until domainB also ends'
+        when: 'ending and preparing domainA keeps both branches pending until phase 2 completes'
         xaA1.end(xidA, XAResource.TMSUCCESS)
+        xaA1.prepare(xidA)
+
+        then:
+        CasualResourceManager.getInstance().isPending(rmA, xidA)
+        CasualResourceManager.getInstance().isPending(rmB, xidB)
+        CasualResourceManager.getInstance().getPendingTransactionCount() == 2
+
+        when: 'committing domainA removes domainA while domainB remains pending'
+        xaA1.commit(xidA, false)
 
         then:
         !CasualResourceManager.getInstance().isPending(rmA, xidA)
         CasualResourceManager.getInstance().isPending(rmB, xidB)
         CasualResourceManager.getInstance().getPendingTransactionCount() == 1
 
-        when:
+        when: 'ending and rolling back domainB clears the last pending branch'
         xaB.end(xidB, XAResource.TMSUCCESS)
+        xaB.rollback(xidB)
 
         then:
         !CasualResourceManager.getInstance().isPending(rmB, xidB)
@@ -216,22 +214,59 @@ class CasualXAResourceReverseOutboundTest extends Specification
         when:
         boolean sameRm = xaA.isSameRM(xaB)
         xaA.start(xidA, XAResource.TMNOFLAGS)
-        startedResources[xaA] = xidA
         xaB.start(xidB, XAResource.TMNOFLAGS)
-        startedResources[xaB] = xidB
         boolean pendingOnA = CasualResourceManager.getInstance().isPending(rmA, xidA)
         boolean pendingOnB = CasualResourceManager.getInstance().isPending(rmB, xidB)
         long pendingDuringTx = CasualResourceManager.getInstance().getPendingTransactionCount()
         xaA.end(xidA, XAResource.TMSUCCESS)
         xaB.end(xidB, XAResource.TMSUCCESS)
+        long pendingAfterEnd = CasualResourceManager.getInstance().getPendingTransactionCount()
+        xaA.commit(xidA, true)
+        xaB.rollback(xidB)
 
         then:
         !sameRm
         pendingOnA
         pendingOnB
         pendingDuringTx == 2
+        pendingAfterEnd == 2
         !CasualResourceManager.getInstance().isPending(rmA, xidA)
         !CasualResourceManager.getInstance().isPending(rmB, xidB)
         CasualResourceManager.getInstance().getPendingTransactionCount() == 0
     }
+
+    NettyNetworkConnection createReverseConnectionMock(DomainId domainId)
+    {
+        return Mock(NettyNetworkConnection) {
+            getDomainId() >> domainId
+            isActive() >> true
+            request(_) >> { args ->
+                def envelope = args[0] as CasualNWMessageImpl
+                def msg = envelope.message
+                if (msg instanceof CasualTransactionResourcePrepareRequestMessage)
+                {
+                    return CompletableFuture.completedFuture(CasualNWMessageImpl.of(
+                            envelope.correlationId,
+                            CasualTransactionResourcePrepareReplyMessage.of(msg.execution, msg.xid, msg.resourceId, XAReturnCode.XA_OK)
+                    ))
+                }
+                if (msg instanceof CasualTransactionResourceCommitRequestMessage)
+                {
+                    return CompletableFuture.completedFuture(CasualNWMessageImpl.of(
+                            envelope.correlationId,
+                            CasualTransactionResourceCommitReplyMessage.of(msg.execution, msg.xid, msg.resourceId, XAReturnCode.XA_OK)
+                    ))
+                }
+                if (msg instanceof CasualTransactionResourceRollbackRequestMessage)
+                {
+                    return CompletableFuture.completedFuture(CasualNWMessageImpl.of(
+                            envelope.correlationId,
+                            CasualTransactionResourceRollbackReplyMessage.of(msg.execution, msg.xid, msg.resourceId, XAReturnCode.XA_OK)
+                    ))
+                }
+                throw new IllegalArgumentException("Unexpected request: ${msg}")
+            }
+        }
+    }
+
 }

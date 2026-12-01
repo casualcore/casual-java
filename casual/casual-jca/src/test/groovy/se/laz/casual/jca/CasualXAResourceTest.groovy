@@ -561,4 +561,214 @@ class CasualXAResourceTest extends Specification
         instance.getTransactionTimeout() != defaultTimeout
     }
 
+    def 'end keeps xid pending in CasualResourceManager until 2PC commit completes'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        instance.getCurrentXid() == XID.NULL_XID
+        transactionResources.isPending(rmId, xid1)
+
+        when: 'duplicate start without TMJOIN/TMRESUME while ended before 2PC completes'
+        instance.start(xid1, XAResource.TMNOFLAGS)
+
+        then:
+        XAException duplicate = thrown()
+        duplicate.errorCode == XAException.XAER_DUPID
+
+        when: 'prepare returns XA_OK, transaction remains pending until commit'
+        int prepareResult = instance.prepare(xid1)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(prepareReplyMessage)
+        prepareResult == XAReturnCode.XA_OK.getId()
+        transactionResources.isPending(rmId, xid1)
+
+        when: 'phase 2 commit completes'
+        instance.commit(xid1, false)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(commitReplyMessage)
+        !transactionResources.isPending(rmId, xid1)
+    }
+
+    def 'one-phase commit removes xid from CasualResourceManager'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        instance.commit(xid1, true)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(commitReplyMessage)
+        !transactionResources.isPending(rmId, xid1)
+    }
+
+    def 'commit removes xid from CasualResourceManager even when commit fails'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        instance.commit(xid1, false)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(createCommitReplyMessage(xid1, XAReturnCode.XAER_RMFAIL))
+        thrown(XAException)
+        !transactionResources.isPending(rmId, xid1)
+    }
+
+    def 'prepare removes xid from CasualResourceManager when marked readOnly locally'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.setReadOnly()
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        int result = instance.prepare(xid1)
+
+        then:
+        0 * networkConnection.request(_)
+        result == XAResource.XA_RDONLY
+        !transactionResources.isPending(rmId, xid1)
+    }
+
+    def 'prepare returning XA_RDONLY removes xid from CasualResourceManager'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        int result = instance.prepare(xid1)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(createPrepareReplyMessage(xid1, XAReturnCode.XA_RDONLY))
+        result == XAReturnCode.XA_RDONLY.getId()
+        !transactionResources.isPending(rmId, xid1)
+    }
+
+    @Unroll
+    def 'prepare returning terminal code #returnCode removes xid from CasualResourceManager'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        instance.prepare(xid1)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(createPrepareReplyMessage(xid1, returnCode))
+        XAException ex = thrown()
+        ex.errorCode == returnCode.getId()
+        !transactionResources.isPending(rmId, xid1)
+
+        where:
+        returnCode << [
+                XAReturnCode.XA_RBROLLBACK,
+                XAReturnCode.XA_RBTIMEOUT,
+                XAReturnCode.XA_RBTRANSIENT,
+                XAReturnCode.XAER_NOTA
+        ]
+    }
+
+    @Unroll
+    def 'prepare returning non-terminal error #returnCode keeps xid pending until rollback completes'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        instance.prepare(xid1)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(createPrepareReplyMessage(xid1, returnCode))
+        XAException ex = thrown()
+        ex.errorCode == returnCode.getId()
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        instance.rollback(xid1)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(rollbackReplyMessage)
+        !transactionResources.isPending(rmId, xid1)
+
+        where:
+        returnCode << [
+                XAReturnCode.XAER_INVAL,
+                XAReturnCode.XAER_PROTO,
+                XAReturnCode.XAER_RMERR,
+                XAReturnCode.XAER_RMFAIL
+        ]
+    }
+
+    def 'rollback removes xid from CasualResourceManager even when rollback fails'()
+    {
+        given:
+        ResourceId rmId = ResourceId.of(domainOne)
+
+        when:
+        instance.start(xid1, XAResource.TMNOFLAGS)
+        instance.end(xid1, XAResource.TMSUCCESS)
+
+        then:
+        transactionResources.isPending(rmId, xid1)
+
+        when:
+        instance.rollback(xid1)
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(createRollbackReplyMessage(xid1, XAReturnCode.XAER_RMFAIL))
+        thrown(XAException)
+        !transactionResources.isPending(rmId, xid1)
+    }
+
 }

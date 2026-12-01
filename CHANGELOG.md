@@ -1,6 +1,45 @@
 # Changelog
 This is the changelog for *casual java* and all changes are listed in this document.
 
+## [3.8.2] - 2026-12-01
+
+### fix: retain outbound XIDs in CasualResourceManager until 2PC completes ([#242](https://github.com/casualcore/casual-java/issues/242))
+Keep outbound transaction branches registered in `CasualResourceManager`
+until two-phase commit completes, rather than removing them during
+`CasualXAResource.end()`.
+
+Previously, `CasualXAResource.end()` both disassociated `currentXid` and
+removed the XID from `CasualResourceManager`.
+ 
+Because `end()` runs before `prepare()`, `commit()`, or `rollback()`,
+`CasualResourceManager.hasPending()` and `getPendingTransactionCount()`
+dropped to zero while phase-2 protocol messages were still in flight.
+During graceful shutdown, the drain barrier could conclude no outbound
+work remained and begin tearing down connections prematurely.
+
+`CasualXAResource.end()` now only disassociates `currentXid` and
+validates the XA flag. Removal from `CasualResourceManager` now matches
+the inbound transaction registry lifecycle and the X/Open XA
+specification:
+
+- `prepare()` removes the XID on terminal outcomes where the transaction
+manager skips phase 2: local `isReadOnly()`, `XA_RDONLY`, `XA_RB*`
+(`XA_RBBASE..XA_RBEND`), and `XAER_NOTA`. For `XA_OK` and non-terminal
+error codes (`XAER_INVAL`, `XAER_PROTO`, `XAER_RMERR`, `XAER_RMFAIL`),
+the XID stays pending until
+    phase 2 runs.
+    
+- `commit()` and `rollback()` always remove the XID in a `finally` block
+so pending entries are cleared on both normal and error completion
+paths.
+
+Updated existing tests in `CasualManagedConnectionTest` and
+`CasualXAResourceReverseOutboundTest` (including replacing
+`XID.NULL_XID` with a non-null `XID` and removing redundant
+`CasualResourceManager` cleanup), and added unit tests in
+`CasualXAResourceTest` covering `end()`, 2PC/1PC commit, rollback, local
+read-only, terminal prepare codes, and non-terminal prepare errors.
+
 ## [3.8.1] - 2026-11-25
 
 ### fix: reverse outbound ([#241](https://github.com/casualcore/casual-java/issues/241))
