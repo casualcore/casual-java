@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, The casual project. All rights reserved.
+ * Copyright (c) 2022 - 2026, The casual project. All rights reserved.
  *
  * This software is licensed under the MIT license, https://opensource.org/licenses/MIT
  */
@@ -7,14 +7,15 @@ package se.laz.casual.network.outbound;
 
 import se.laz.casual.network.connection.CasualConnectionException;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ErrorInformer
 {
     private final CasualConnectionException exception;
-    private final List<NetworkListener> networkListeners = new ArrayList<>();
+    private final Set<NetworkListener> networkListeners = ConcurrentHashMap.newKeySet();
     private final Object lock = new Object();
     private boolean informed;
 
@@ -47,6 +48,23 @@ public class ErrorInformer
         {
             // Notify outside lock to avoid lock-ordering deadlocks with callers such as NetworkConnectionPool.
             listener.disconnected(exception);
+        }
+    }
+
+    /**
+     * Removes a previously registered listener so it no longer receives disconnect notifications.
+     *
+     * <p>If the listener is not registered or {@link #inform()} has already run, this method has no effect.
+     *
+     * @param listener the listener to remove
+     * @throws NullPointerException if {@code listener} is {@code null}
+     */
+    public void removeListener(NetworkListener listener)
+    {
+        Objects.requireNonNull(listener, "listener can not be null");
+        synchronized (lock)
+        {
+            networkListeners.remove(listener);
         }
     }
 
