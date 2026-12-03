@@ -1,6 +1,27 @@
 # Changelog
 This is the changelog for *casual java* and all changes are listed in this document.
 
+## [3.8.3] - 2026-12-03
+
+### fix: unregister destroyed CasualManagedConnection listeners from ErrorInformer ([#243](https://github.com/casualcore/casual-java/issues/243))
+`ErrorInformer` previously stored disconnect listeners in an `ArrayList`
+with no removal path.
+Under JCA pool churn (idle eviction or connection recycling on
+long-lived physical connections),
+destroyed `CasualManagedConnection` instances remained strongly
+referenced in `ErrorInformer` until the underlying Netty channel closed.
+
+This change switches `ErrorInformer`'s listener collection to a `Set`
+(`ConcurrentHashMap.newKeySet()`,
+guarded with `informed` under `lock`) and adds
+`removeListener(NetworkListener)` across `ErrorInformer`,
+`NettyNetworkConnection`, and `ReferenceCountedNetworkConnection`.
+
+`CasualManagedConnection.closeNetworkConnection()` now unregisters
+itself before closing the reference-counted network connection, and
+`casualNotAvailable()` delegates to `closeNetworkConnection()` so
+cleanup runs under `networkConnectionLock`.
+
 ## [3.8.2] - 2026-12-01
 
 ### fix: retain outbound XIDs in CasualResourceManager until 2PC completes ([#242](https://github.com/casualcore/casual-java/issues/242))

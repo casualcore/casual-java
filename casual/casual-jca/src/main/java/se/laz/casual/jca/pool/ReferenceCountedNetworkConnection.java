@@ -82,6 +82,17 @@ public class ReferenceCountedNetworkConnection implements NetworkConnection
        networkConnection.addListener(listener);
     }
 
+    /**
+     * Removes a previously registered disconnect listener from the underlying physical connection.
+     *
+     * @param listener the listener to remove
+     * @throws NullPointerException if {@code listener} is {@code null}
+     */
+    public void removeListener(NetworkListener listener)
+    {
+        networkConnection.removeListener(listener);
+    }
+
     @Override
     public <T extends CasualNetworkTransmittable, X extends CasualNetworkTransmittable> CompletableFuture<CasualNWMessage<T>> request(CasualNWMessage<X> message)
     {

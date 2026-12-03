@@ -423,6 +423,17 @@ public class NettyNetworkConnection implements NetworkConnection, ConversationCl
         errorInformer.addListener(listener);
     }
 
+    /**
+     * Removes a previously registered disconnect listener from this connection.
+     *
+     * @param listener the listener to remove
+     * @throws NullPointerException if {@code listener} is {@code null}
+     */
+    public void removeListener(NetworkListener listener)
+    {
+        errorInformer.removeListener(listener);
+    }
+
     @Override
     public boolean isInterestedIn(CasualNWMessageType type)
     {

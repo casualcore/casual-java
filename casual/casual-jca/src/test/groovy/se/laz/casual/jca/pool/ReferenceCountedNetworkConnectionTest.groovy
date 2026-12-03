@@ -6,6 +6,7 @@
 package se.laz.casual.jca.pool
 
 import se.laz.casual.network.outbound.NettyNetworkConnection
+import se.laz.casual.network.outbound.NetworkListener
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
@@ -105,6 +106,23 @@ class ReferenceCountedNetworkConnectionTest extends Specification
       closeFuture.join()
       then: 'no matter the interleaving, exactly one physical close and no resurrection'
       !instance.tryIncrement()
+   }
+
+   def 'addListener and removeListener delegate to underlying network connection'()
+   {
+      given:
+      def networkConnection = Mock(NettyNetworkConnection)
+      def closeListener = Mock(ReferenceCountedNetworkCloseListener)
+      def listener = Mock(NetworkListener)
+      ReferenceCountedNetworkConnection instance = ReferenceCountedNetworkConnection.of(networkConnection, closeListener)
+
+      when:
+      instance.addListener(listener)
+      instance.removeListener(listener)
+
+      then:
+      1 * networkConnection.addListener(listener)
+      1 * networkConnection.removeListener(listener)
    }
 
 }

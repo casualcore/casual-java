@@ -17,6 +17,7 @@ import se.laz.casual.api.xa.XID
 import se.laz.casual.internal.network.NetworkConnection
 import se.laz.casual.jca.pool.NetworkConnectionPool
 import se.laz.casual.jca.pool.NetworkPoolHandler
+import se.laz.casual.jca.pool.ReferenceCountedNetworkConnection
 import se.laz.casual.network.outbound.NettyNetworkConnection
 import se.laz.casual.network.protocol.messages.CasualNWMessageImpl
 import se.laz.casual.network.protocol.messages.transaction.CasualTransactionResourceRollbackReplyMessage
@@ -144,6 +145,38 @@ class CasualManagedConnectionTest extends Specification
         then:
         1 * networkConnection.close()
 
+    }
+
+    def "Destroy unregisters listener before closing ReferenceCountedNetworkConnection"()
+    {
+        setup:
+        ReferenceCountedNetworkConnection networkConnection = Mock(ReferenceCountedNetworkConnection)
+        instance.networkConnection = networkConnection
+
+        when:
+        instance.destroy()
+
+        then:
+        1 * networkConnection.removeListener(instance)
+        then:
+        1 * networkConnection.close()
+        instance.@networkConnection == null
+    }
+
+    def "casualNotAvailable unregisters listener and closes ReferenceCountedNetworkConnection"()
+    {
+        setup:
+        ReferenceCountedNetworkConnection networkConnection = Mock(ReferenceCountedNetworkConnection)
+        instance.networkConnection = networkConnection
+
+        when:
+        instance.casualNotAvailable()
+
+        then:
+        1 * networkConnection.removeListener(instance)
+        then:
+        1 * networkConnection.close()
+        instance.@networkConnection == null
     }
 
     def "GetLogWriter is initially null."()

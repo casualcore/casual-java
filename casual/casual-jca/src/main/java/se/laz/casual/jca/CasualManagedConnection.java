@@ -18,6 +18,7 @@ import jakarta.resource.spi.ManagedConnectionMetaData;
 import se.laz.casual.internal.network.NetworkConnection;
 import se.laz.casual.jca.event.ConnectionEventHandler;
 import se.laz.casual.jca.pool.NetworkPoolHandler;
+import se.laz.casual.jca.pool.ReferenceCountedNetworkConnection;
 import se.laz.casual.network.outbound.NetworkListener;
 
 import javax.security.auth.Subject;
@@ -298,6 +299,10 @@ public class CasualManagedConnection implements ManagedConnection, NetworkListen
         {
             if (null != networkConnection)
             {
+                if (networkConnection instanceof ReferenceCountedNetworkConnection referenceCounted)
+                {
+                    referenceCounted.removeListener(this);
+                }
                 networkConnection.close();
                 networkConnection = null;
             }
@@ -331,8 +336,8 @@ public class CasualManagedConnection implements ManagedConnection, NetworkListen
         xaResource.setReadOnly();
 
         // Some application servers may reuse this resource after exception is thrown. As long as networkConnection
-        // is null for the next use of this resource it should not be a problem.
-        networkConnection = null;
+        // is closed for the next use of this resource it should not be a problem.
+        closeNetworkConnection();
     }
 
     @Override
