@@ -336,7 +336,7 @@ public class CasualManagedConnection implements ManagedConnection, NetworkListen
         xaResource.setReadOnly();
 
         // Some application servers may reuse this resource after exception is thrown. As long as networkConnection
-        // is null for the next use of this resource it should not be a problem.
+        // is closed for the next use of this resource it should not be a problem.
         closeNetworkConnection();
     }
 

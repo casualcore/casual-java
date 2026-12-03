@@ -576,74 +576,9 @@ class NetworkConnectionPoolTest extends Specification
       thrown(CasualConnectionException)
    }
 
-   def 'destroying managed connections unregisters them from ErrorInformer under pool churn - reverse outbound'()
+   def 'destroying managed connections unregisters them from ErrorInformer under #mode pool churn'()
    {
-      given: 'a reverse connection pool with a NettyNetworkConnection wired to an EmbeddedChannel and ErrorInformer'
-      DomainId domainA = DomainId.of(UUID.randomUUID())
-      EmbeddedChannel channel = new EmbeddedChannel()
-      CasualConnectionException networkFailure = new CasualConnectionException('network connection is gone')
-      ErrorInformer errorInformer = ErrorInformer.of(networkFailure)
-      DomainIdValueHolder domainIdValueHolder = DomainIdValueHolder.of()
-      domainIdValueHolder.accept(domainA)
-      NettyNetworkConnection physicalConnection = new NettyNetworkConnection(
-         CorrelatorImpl.of(),
-         channel,
-         ConversationMessageStorageImpl.of(),
-         { Mock(ExecutorService) },
-         { ProtocolVersion.VERSION_1_5 },
-         domainIdValueHolder,
-         errorInformer
-      )
-      channel.closeFuture().addListener({ f ->
-         NettyNetworkConnection.handleClose(physicalConnection, errorInformer)
-      })
-
-      def poolName = 'churn-reverse-pool'
-      NetworkConnectionPool pool = NetworkPoolHandler.getInstance().getOrCreateReversePool(poolName)
-      pool.addConnectionForReversePool(physicalConnection)
-
-      CasualManagedConnectionFactory mcf = Mock(CasualManagedConnectionFactory) {
-         getAddress() >> Mock(Address)
-         getNetworkConnectionPoolName() >> poolName
-         getNetworkConnectionPoolSize() >> 1
-      }
-      ConnectionRequestInfo requestInfo = CasualRequestInfo.of(domainA)
-
-      when: 'multiple managed connections borrow from the same physical connection'
-      List<CasualManagedConnection> managedConnections = (1..5).collect { new CasualManagedConnection(mcf) }
-      List<ConnectionEventListener> eventListeners = managedConnections.collect { mc ->
-         ConnectionEventListener listener = Mock(ConnectionEventListener)
-         mc.addConnectionEventListener(listener)
-         mc.getConnection(null, requestInfo)
-         return listener
-      }
-
-      then: 'ErrorInformer holds the pool disconnect listener plus all five managed connections'
-      errorInformer.@networkListeners.size() == 6
-
-      when: 'four managed connections are destroyed by the appserver pool'
-      managedConnections[0..3].each { it.destroy() }
-
-      then: 'only the pool disconnect listener and the surviving managed connection remain registered'
-      errorInformer.@networkListeners.size() == 2
-      managedConnections[0..3].every { !errorInformer.@networkListeners.contains(it) }
-      errorInformer.@networkListeners.contains(managedConnections[4])
-
-      when: 'the physical network connection later fails'
-      channel.disconnect()
-
-      then: 'destroyed managed connections are not notified and only the surviving managed connection receives CONNECTION_ERROR_OCCURRED'
-      eventListeners[0..3].each { listener ->
-         0 * listener.connectionErrorOccurred(_)
-      }
-      1 * eventListeners[4].connectionErrorOccurred({ ConnectionEvent event ->
-         event.id == ConnectionEvent.CONNECTION_ERROR_OCCURRED && event.exception == networkFailure
-      })
-   }
-
-   def 'destroying managed connections unregisters them from ErrorInformer under normal outbound pool churn'()
-   {
-      given: 'a normal outbound pool with a NettyNetworkConnection wired to an EmbeddedChannel and ErrorInformer'
+      given: 'a pool with a NettyNetworkConnection wired to an EmbeddedChannel and ErrorInformer'
       DomainId domainA = DomainId.of(UUID.randomUUID())
       Address address = Address.of('localhost', 7771)
       EmbeddedChannel channel = new EmbeddedChannel()
@@ -664,14 +599,25 @@ class NetworkConnectionPoolTest extends Specification
          NettyNetworkConnection.handleClose(physicalConnection, errorInformer)
       })
 
-      NetworkConnectionCreator creator = { Address addr, NetworkListener managedConnectionListener, ReferenceCountedNetworkCloseListener closeListener, NetworkListener poolListener ->
-         physicalConnection.addListener(poolListener)
-         physicalConnection.addListener(managedConnectionListener)
-         return ReferenceCountedNetworkConnection.of(physicalConnection, closeListener)
+      String poolName = "churn-${mode}-pool"
+      ConnectionRequestInfo requestInfo
+      if (reverse)
+      {
+         NetworkConnectionPool pool = NetworkPoolHandler.getInstance().getOrCreateReversePool(poolName)
+         pool.addConnectionForReversePool(physicalConnection)
+         requestInfo = CasualRequestInfo.of(domainA)
       }
-      def poolName = 'churn-normal-pool'
-      NetworkConnectionPool pool = NetworkConnectionPool.of(poolName, address, 1, creator)
-      NetworkPoolHandler.getInstance().@pools.put(poolName, pool)
+      else
+      {
+         NetworkConnectionCreator creator = { Address addr, NetworkListener managedConnectionListener, ReferenceCountedNetworkCloseListener closeListener, NetworkListener poolListener ->
+            physicalConnection.addListener(poolListener)
+            physicalConnection.addListener(managedConnectionListener)
+            return ReferenceCountedNetworkConnection.of(physicalConnection, closeListener)
+         }
+         NetworkConnectionPool pool = NetworkConnectionPool.of(poolName, address, 1, creator)
+         NetworkPoolHandler.getInstance().@pools.put(poolName, pool)
+         requestInfo = null
+      }
 
       CasualManagedConnectionFactory mcf = Mock(CasualManagedConnectionFactory) {
          getAddress() >> address
@@ -684,7 +630,7 @@ class NetworkConnectionPoolTest extends Specification
       List<ConnectionEventListener> eventListeners = managedConnections.collect { mc ->
          ConnectionEventListener listener = Mock(ConnectionEventListener)
          mc.addConnectionEventListener(listener)
-         mc.getConnection(null, null)
+         mc.getConnection(null, requestInfo)
          return listener
       }
 
@@ -710,6 +656,11 @@ class NetworkConnectionPoolTest extends Specification
       1 * eventListeners[4].connectionErrorOccurred({ ConnectionEvent event ->
          event.id == ConnectionEvent.CONNECTION_ERROR_OCCURRED && event.exception == networkFailure
       })
+
+      where:
+      mode               | reverse
+      'reverse outbound' | true
+      'normal outbound'  | false
    }
 
    private NettyNetworkConnection createPhysicalConnection(DomainId domainId)
