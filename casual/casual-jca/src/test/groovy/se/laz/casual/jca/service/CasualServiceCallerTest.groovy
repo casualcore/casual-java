@@ -16,7 +16,9 @@ import se.laz.casual.api.flags.ErrorState
 import se.laz.casual.api.flags.Flag
 import se.laz.casual.api.flags.ServiceReturnState
 import se.laz.casual.api.flags.TransactionState
+import se.laz.casual.api.network.protocol.messages.CasualNWMessage
 import se.laz.casual.api.network.protocol.messages.exception.CasualProtocolException
+import se.laz.casual.api.util.PrettyPrinter
 import se.laz.casual.api.xa.XID
 import se.laz.casual.config.json.Domain
 import se.laz.casual.event.Order
@@ -28,7 +30,10 @@ import se.laz.casual.jca.CasualManagedConnection
 import se.laz.casual.jca.CasualManagedConnectionFactory
 import se.laz.casual.jca.CasualResourceAdapter
 import se.laz.casual.jca.DomainId
+import se.laz.casual.jca.InboundContextScope
+import se.laz.casual.jca.InboundThreadContext
 import se.laz.casual.jca.RuntimeInformation
+import se.laz.casual.jca.SpanId
 import se.laz.casual.network.ProtocolVersion
 import se.laz.casual.network.connection.CasualConnectionException
 import se.laz.casual.network.messages.domain.TransactionType
@@ -42,6 +47,8 @@ import spock.lang.Shared
 import spock.lang.Specification
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
+import java.util.concurrent.ExecutionException
 
 import static se.laz.casual.test.matchers.CasualNWMessageMatchers.matching
 import static spock.util.matcher.HamcrestSupport.expect
@@ -305,8 +312,12 @@ class CasualServiceCallerTest extends Specification
 
     def 'tpacall fails'()
     {
+        given:
+        CasualProtocolException failure = new CasualProtocolException('oopsie')
+
         when:
         CompletableFuture<Optional<ServiceReturn<CasualBuffer>>> result = instance.tpacall( serviceName, message, Flag.of( AtmiFlags.NOFLAG))
+
         then:
         noExceptionThrown()
         result.isCompletedExceptionally()
@@ -315,10 +326,17 @@ class CasualServiceCallerTest extends Specification
             CasualNWMessageImpl<CasualServiceCallRequestMessage> input ->
                 actualServiceRequest = input
                 CompletableFuture<ServiceReturn<CasualBuffer>> f = new CompletableFuture<>()
-                f.completeExceptionally(new CasualProtocolException('oopsie'))
+                f.completeExceptionally(failure)
                 return f
         }
         0 * serviceCallEventPublisher.post(_ as ServiceCallEvent)
+
+        when:
+        result.get()
+
+        then:
+        ExecutionException e = thrown(ExecutionException)
+        e.cause.is(failure)
     }
 
     def 'serviceExists'()
@@ -355,13 +373,19 @@ class CasualServiceCallerTest extends Specification
 
     def 'tpcall fails, exception is wrapped in CasualConnectionException'()
     {
+        given:
+        CasualProtocolException failure = new CasualProtocolException('oopsie')
+
         when:
         instance.tpcall( serviceName, message, Flag.of( AtmiFlags.NOFLAG))
+
         then:
-        thrown(CasualConnectionException)
+        CasualConnectionException e = thrown(CasualConnectionException)
+        e.cause instanceof CompletionException
+        e.cause.cause.is(failure)
         1 * networkConnection.request( _ ) >> {
             CompletableFuture<ServiceReturn<CasualBuffer>> f = new CompletableFuture<>()
-            f.completeExceptionally(new CasualProtocolException('oopsie'))
+            f.completeExceptionally(failure)
             return f
         }
         0 * serviceCallEventPublisher.post(_ as ServiceCallEvent)
@@ -412,5 +436,126 @@ class CasualServiceCallerTest extends Specification
     {
         expect:
         instance.toString().contains( "CasualServiceCaller" )
+    }
+
+    def 'tpacall uses propagated inbound execution UUID in both wire request and ServiceCallEvent'()
+    {
+        given:
+        UUID inboundExecution = UUID.randomUUID()
+        UUID localExecution = UUID.randomUUID()
+        ServiceCallEvent postedEvent = null
+
+        when:
+        Optional<ServiceReturn<CasualBuffer>> result
+        try (InboundContextScope ignored = InboundContextScope.of(new InboundThreadContext(SpanId.of(), 'parentService', inboundExecution)))
+        {
+            result = instance.tpacall(serviceName, message, Flag.of(AtmiFlags.NOFLAG), localExecution).get()
+        }
+
+        then:
+        result.isPresent()
+        1 * networkConnection.request(_) >> { CasualNWMessageImpl<CasualServiceCallRequestMessage> input ->
+            actualServiceRequest = input
+            return CompletableFuture.completedFuture(serviceReply)
+        }
+        1 * serviceCallEventPublisher.post(_ as ServiceCallEvent) >> { ServiceCallEvent event ->
+            postedEvent = event
+        }
+        actualServiceRequest.getMessage().getExecution() == inboundExecution
+        postedEvent != null
+        postedEvent.getExecution() == PrettyPrinter.casualStringify(inboundExecution)
+        postedEvent.getParent() == 'parentService'
+    }
+
+    def 'tpacall does not re-fetch NetworkConnection when reply arrives after managed connection closes'()
+    {
+        given:
+        NetworkConnection v13Connection = Mock(NetworkConnection) {
+            getDomainId() >> domainOne
+            getProtocolVersion() >> ProtocolVersion.VERSION_1_3
+        }
+        connection.@networkConnection = v13Connection
+        CompletableFuture<CasualNWMessage<CasualServiceCallReplyMessage>> pendingReply = new CompletableFuture<>()
+        CasualNWMessageImpl<CasualServiceCallReplyMessage> v13Reply = CasualNWMessageImpl.of(
+                executionId,
+                CasualServiceCallReplyMessage.createBuilder()
+                        .setExecution(executionId)
+                        .setError(ErrorState.OK)
+                        .setTransactionState(TransactionState.TX_ACTIVE)
+                        .setServiceBuffer(ServiceBuffer.of(message))
+                        .setProtocolVersion(ProtocolVersion.VERSION_1_3)
+                        .setUserSuppliedError(42L)
+                        .build()
+        )
+        ServiceCallEvent postedEvent = null
+
+        when: 'async call is issued while connected, then managed connection clears its networkConnection before reply arrives'
+        CompletableFuture<Optional<ServiceReturn<CasualBuffer>>> resultFuture =
+                instance.tpacall(serviceName, message, Flag.of(AtmiFlags.NOFLAG))
+        connection.@networkConnection = null
+        pendingReply.complete(v13Reply)
+        Optional<ServiceReturn<CasualBuffer>> result = resultFuture.get()
+
+        then:
+        1 * v13Connection.request(_) >> pendingReply
+        1 * serviceCallEventPublisher.post(_ as ServiceCallEvent) >> { ServiceCallEvent event ->
+            postedEvent = event
+        }
+        result.isPresent()
+        result.get().getServiceReturnState() == ServiceReturnState.TPSUCCESS
+        result.get().getUserDefinedCode() == 42L
+        postedEvent != null
+        postedEvent.getUserDefinedCode() == Optional.of(42L)
+        connection.@networkConnection == null
+    }
+
+    def 'tpacall completes normally even when publishing ServiceCallEvent throws'()
+    {
+        when:
+        Optional<ServiceReturn<CasualBuffer>> result =
+                instance.tpacall(serviceName, message, Flag.of(AtmiFlags.NOFLAG)).get()
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(serviceReply)
+        1 * serviceCallEventPublisher.post(_ as ServiceCallEvent) >> { throw new RuntimeException('event store failure') }
+        result.isPresent()
+        result.get().getServiceReturnState() == ServiceReturnState.TPSUCCESS
+    }
+
+    def 'tpacall with TPNOREPLY and TPNOTRAN completes normally even when publishing ServiceCallEvent throws'()
+    {
+        when:
+        Optional<ServiceReturn<CasualBuffer>> result =
+                instance.tpacall(serviceName, message, Flag.of(AtmiFlags.TPNOREPLY).setFlag(AtmiFlags.TPNOTRAN)).get()
+
+        then:
+        1 * networkConnection.requestNoReply(_)
+        1 * serviceCallEventPublisher.post(_ as ServiceCallEvent) >> { throw new RuntimeException('event store failure') }
+        result.isEmpty()
+    }
+
+    def 'tpacall completes exceptionally instead of hanging when reply processing throws'()
+    {
+        given:
+        CasualNWMessage<CasualServiceCallReplyMessage> malformedReply = Mock(CasualNWMessage) {
+            getMessage() >> null
+        }
+
+        when:
+        CompletableFuture<Optional<ServiceReturn<CasualBuffer>>> result =
+                instance.tpacall(serviceName, message, Flag.of(AtmiFlags.NOFLAG))
+
+        then:
+        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(malformedReply)
+        result.isDone()
+        result.isCompletedExceptionally()
+        0 * serviceCallEventPublisher.post(_ as ServiceCallEvent)
+
+        when:
+        result.get()
+
+        then:
+        ExecutionException e = thrown(ExecutionException)
+        e.cause instanceof NullPointerException
     }
 }
