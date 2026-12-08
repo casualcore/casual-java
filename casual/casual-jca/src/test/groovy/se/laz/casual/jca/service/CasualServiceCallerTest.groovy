@@ -509,31 +509,6 @@ class CasualServiceCallerTest extends Specification
         connection.@networkConnection == null
     }
 
-    def 'tpacall completes normally even when publishing ServiceCallEvent throws'()
-    {
-        when:
-        Optional<ServiceReturn<CasualBuffer>> result =
-                instance.tpacall(serviceName, message, Flag.of(AtmiFlags.NOFLAG)).get()
-
-        then:
-        1 * networkConnection.request(_) >> CompletableFuture.completedFuture(serviceReply)
-        1 * serviceCallEventPublisher.post(_ as ServiceCallEvent) >> { throw new RuntimeException('event store failure') }
-        result.isPresent()
-        result.get().getServiceReturnState() == ServiceReturnState.TPSUCCESS
-    }
-
-    def 'tpacall with TPNOREPLY and TPNOTRAN completes normally even when publishing ServiceCallEvent throws'()
-    {
-        when:
-        Optional<ServiceReturn<CasualBuffer>> result =
-                instance.tpacall(serviceName, message, Flag.of(AtmiFlags.TPNOREPLY).setFlag(AtmiFlags.TPNOTRAN)).get()
-
-        then:
-        1 * networkConnection.requestNoReply(_)
-        1 * serviceCallEventPublisher.post(_ as ServiceCallEvent) >> { throw new RuntimeException('event store failure') }
-        result.isEmpty()
-    }
-
     def 'tpacall completes exceptionally instead of hanging when reply processing throws'()
     {
         given:

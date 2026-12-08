@@ -156,7 +156,7 @@ public class CasualServiceCaller implements CasualServiceApi
                 .whenComplete((ignored, throwable) -> {
                     if (throwable != null)
                     {
-                        LOG.finest(() -> "service call request failed for corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
+                        LOG.warning(() -> "service call request failed for corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
                     }
                 });
     }
@@ -165,34 +165,20 @@ public class CasualServiceCaller implements CasualServiceApi
                                    CasualServiceCallReplyMessage replyMessage,
                                    ProtocolVersion protocolVersion)
     {
-        try
+        eventBuilder.withCode(replyMessage.getError())
+                    .end();
+        if (protocolVersion.isGreaterThanOrEqualTo(VERSION_1_3))
         {
-            eventBuilder.withCode(replyMessage.getError())
-                        .end();
-            if (protocolVersion.isGreaterThanOrEqualTo(VERSION_1_3))
-            {
-                eventBuilder.withUserCode(replyMessage.getUserDefinedCode());
-            }
-            getEventPublisher().post(eventBuilder.build());
+            eventBuilder.withUserCode(replyMessage.getUserDefinedCode());
         }
-        catch (RuntimeException e)
-        {
-            LOG.log(Level.WARNING, e, () -> "Failed to publish outbound service call event");
-        }
+        getEventPublisher().post(eventBuilder.build());
     }
 
     private void publishNoReplyEvent(ServiceCallEvent.Builder eventBuilder)
     {
-        try
-        {
-            eventBuilder.withCode(ErrorState.OK)
-                        .end();
-            getEventPublisher().post(eventBuilder.build());
-        }
-        catch (RuntimeException e)
-        {
-            LOG.log(Level.WARNING, e, () -> "Failed to publish outbound no-reply service call event");
-        }
+        eventBuilder.withCode(ErrorState.OK)
+                    .end();
+        getEventPublisher().post(eventBuilder.build());
     }
 
     private void throwIfTpCallFlagsInvalid(String serviceName, Flag<AtmiFlags> flags)
