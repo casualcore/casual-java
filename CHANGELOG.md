@@ -1,6 +1,18 @@
 # Changelog
 This is the changelog for *casual java* and all changes are listed in this document.
 
+## [3.8.4] - 2026-12-08
+
+### fix: outbound issueAsyncCall ([#244](https://github.com/casualcore/casual-java/issues/244))
+Before:
+*  an exception in the lambda would have resulted in a hung thread
+* the wrong execution was used when a parent(inbound) execution was
+available
+
+The solution now fixes that in a clean way.
+
+Fixes issue [#238](https://github.com/casualcore/casual-java/issues/238)
+
 ## [3.8.3] - 2026-12-03
 
 ### fix: unregister destroyed CasualManagedConnection listeners from ErrorInformer ([#243](https://github.com/casualcore/casual-java/issues/243))

@@ -24,6 +24,7 @@ import se.laz.casual.event.Order;
 import se.laz.casual.event.ServiceCallEvent;
 import se.laz.casual.event.ServiceCallEventPublisher;
 import se.laz.casual.event.ServiceCallEventStoreFactory;
+import se.laz.casual.internal.network.NetworkConnection;
 import se.laz.casual.jca.CasualManagedConnection;
 import se.laz.casual.jca.RuntimeInformation;
 import se.laz.casual.network.ProtocolVersion;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import static se.laz.casual.network.ProtocolVersion.VERSION_1_3;
@@ -111,18 +113,19 @@ public class CasualServiceCaller implements CasualServiceApi
 
     private CompletableFuture<Optional<ServiceReturn<CasualBuffer>>> issueAsyncCall(String serviceName, CasualBuffer data, Flag<AtmiFlags> flags, UUID execution)
     {
-        CompletableFuture<Optional<ServiceReturn<CasualBuffer>>> f = new CompletableFuture<>();
         UUID corrId = UUID.randomUUID();
         boolean noReply = flags.isSet(AtmiFlags.TPNOREPLY);
         final Xid xid = connection.getCurrentXid();
+        NetworkConnection networkConnection = connection.getNetworkConnection();
+        ProtocolVersion protocolVersion = networkConnection.getProtocolVersion();
 
-        OutboundContext outboundContext = OutboundContextCreator.create(execution, connection.getNetworkConnection().getProtocolVersion());
+        OutboundContext outboundContext = OutboundContextCreator.create(execution, protocolVersion);
 
         String spanId = outboundContext.span() == null ? null : outboundContext.span().asHex();
         String parentSpanId = outboundContext.parentSpan() == null ? null : outboundContext.parentSpan().asHex();
         ServiceCallEvent.Builder eventBuilder = ServiceCallEvent.createBuilder()
                 .withTransactionId(xid)
-                .withExecution(execution)
+                .withExecution(outboundContext.execution())
                 .withParent(outboundContext.parentName())
                 .withService(serviceName)
                 .withPending(0)
@@ -131,36 +134,51 @@ public class CasualServiceCaller implements CasualServiceApi
                 .withParentSpanId(parentSpanId)
                 .start();
 
-        Optional<CompletableFuture<CasualNWMessage<CasualServiceCallReplyMessage>>> maybeServiceReturnValue = makeServiceCall(corrId, serviceName, data, flags, xid, noReply, outboundContext);
-        maybeServiceReturnValue.ifPresent(casualNWMessageCompletableFuture ->
-                casualNWMessageCompletableFuture.whenComplete((v, e) -> {
-                            if (null != e)
-                            {
-                                LOG.finest(() -> "service call request failed for corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
-                                f.completeExceptionally(e);
-                                return;
-                            }
-                            LOG.finest(() -> "service call request ok for corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
-                    eventBuilder.withCode(v.getMessage().getError())
-                                .end();
-                    if(connection.getNetworkConnection().getProtocolVersion().isGreaterThanOrEqualTo(VERSION_1_3))
-                    {
-                        eventBuilder.withUserCode(v.getMessage().getUserDefinedCode());
-                    }
-                    getEventPublisher().post(eventBuilder.build());
-                    if(!f.isDone())
-                    {
-                        f.complete(Optional.of(toServiceReturn(v)));
-                    }
-                }));
-        if(noReply)
+        CasualNWMessage<CasualServiceCallRequestMessage> requestMessage = createServiceCallRequest(
+                corrId, serviceName, data, flags, xid, outboundContext, protocolVersion);
+        LOG.finest(() -> "issuing service call request, corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
+
+        if (noReply)
         {
-            eventBuilder.withCode(ErrorState.OK)
-                     .end();
-            getEventPublisher().post(eventBuilder.build());
-            f.complete(Optional.empty());
+            networkConnection.requestNoReply(requestMessage);
+            publishNoReplyEvent(eventBuilder);
+            return CompletableFuture.completedFuture(Optional.empty());
         }
-        return f;
+
+        return networkConnection.<CasualServiceCallReplyMessage, CasualServiceCallRequestMessage>request(requestMessage)
+                .thenApply(reply -> {
+                    LOG.finest(() -> "service call request ok for corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
+                    ServiceReturn<CasualBuffer> serviceReturn = toServiceReturn(reply);
+                    publishReplyEvent(eventBuilder, reply.getMessage(), protocolVersion);
+                    return Optional.of(serviceReturn);
+                })
+                // Observes failures from both the network request itself and reply handling in thenApply.
+                .whenComplete((ignored, throwable) -> {
+                    if (throwable != null)
+                    {
+                        LOG.warning(() -> "service call request failed for corrid: " + PrettyPrinter.casualStringify(corrId) + SERVICE_NAME_LITERAL + serviceName);
+                    }
+                });
+    }
+
+    private void publishReplyEvent(ServiceCallEvent.Builder eventBuilder,
+                                   CasualServiceCallReplyMessage replyMessage,
+                                   ProtocolVersion protocolVersion)
+    {
+        eventBuilder.withCode(replyMessage.getError())
+                    .end();
+        if (protocolVersion.isGreaterThanOrEqualTo(VERSION_1_3))
+        {
+            eventBuilder.withUserCode(replyMessage.getUserDefinedCode());
+        }
+        getEventPublisher().post(eventBuilder.build());
+    }
+
+    private void publishNoReplyEvent(ServiceCallEvent.Builder eventBuilder)
+    {
+        eventBuilder.withCode(ErrorState.OK)
+                    .end();
+        getEventPublisher().post(eventBuilder.build());
     }
 
     private void throwIfTpCallFlagsInvalid(String serviceName, Flag<AtmiFlags> flags)
@@ -220,10 +238,15 @@ public class CasualServiceCaller implements CasualServiceApi
                 '}';
     }
 
-    private Optional<CompletableFuture<CasualNWMessage<CasualServiceCallReplyMessage>>> makeServiceCall(UUID corrid, String serviceName, CasualBuffer data, Flag<AtmiFlags> flags, Xid transactionId, boolean noReply, OutboundContext outboundContext)
+    private CasualNWMessage<CasualServiceCallRequestMessage> createServiceCallRequest(UUID corrid,
+                                                                                      String serviceName,
+                                                                                      CasualBuffer data,
+                                                                                      Flag<AtmiFlags> flags,
+                                                                                      Xid transactionId,
+                                                                                      OutboundContext outboundContext,
+                                                                                      ProtocolVersion protocolVersion)
     {
         Duration timeout = Duration.of(connection.getTransactionTimeout(), ChronoUnit.SECONDS);
-        ProtocolVersion protocolVersion = connection.getNetworkConnection().getProtocolVersion();
         CasualServiceCallRequestMessage.Builder serviceRequestMessageBuilder = CasualServiceCallRequestMessage.createBuilder()
                 .setExecution(outboundContext.execution())
                 .setServiceBuffer(ServiceBuffer.of(data))
@@ -233,19 +256,11 @@ public class CasualServiceCaller implements CasualServiceApi
                 .setTimeout(timeout.toNanos())
                 .setXatmiFlags(flags)
                 .setProtocolVersion(protocolVersion);
-        if(connection.getNetworkConnection().getProtocolVersion().isGreaterThanOrEqualTo( VERSION_1_3 ))
+        if (protocolVersion.isGreaterThanOrEqualTo(VERSION_1_3))
         {
             serviceRequestMessageBuilder.setParentSpan(outboundContext.span());
         }
-        CasualNWMessage<CasualServiceCallRequestMessage> serviceRequestNetworkMessage = CasualNWMessageImpl.of(corrid, serviceRequestMessageBuilder.build());
-        LOG.finest(() -> "issuing service call request, corrid: " + PrettyPrinter.casualStringify(corrid) + SERVICE_NAME_LITERAL + serviceName);
-
-        if(noReply)
-        {
-            connection.getNetworkConnection().requestNoReply(serviceRequestNetworkMessage);
-            return Optional.empty();
-        }
-        return Optional.of(connection.getNetworkConnection().request(serviceRequestNetworkMessage));
+        return CasualNWMessageImpl.of(corrid, serviceRequestMessageBuilder.build());
     }
 
     private CasualNWMessage<CasualDomainDiscoveryReplyMessage> serviceDiscovery(UUID corrid, String serviceName)
