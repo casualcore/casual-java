@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 - 2025, The casual project. All rights reserved.
+ * Copyright (c) 2022 - 2026, The casual project. All rights reserved.
  *
  * This software is licensed under the MIT license, https://opensource.org/licenses/MIT
  */
@@ -66,10 +66,11 @@ public class ReverseInboundServerImpl implements ReverseInboundServer
 
     private void onClose(ReverseInboundConnectionInformation reverseInboundConnectionInformation, ReverseInboundListener eventListener)
     {
+        InboundDeactivatedContext.remove(channel);
+        InboundTopologyUpdateContext.remove(channel);
+        reverseInboundConnectionInformation.getInboundTransactionRegistry().remove(channel.id());
         if(!deactivated.get())
         {
-            InboundDeactivatedContext.remove(channel);
-            InboundTopologyUpdateContext.remove(channel);
             eventListener.disconnected(this);
             AutoReconnect.of(reverseInboundConnectionInformation, eventListener, workManagerSupplier);
         }
