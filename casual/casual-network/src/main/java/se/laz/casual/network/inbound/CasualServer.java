@@ -20,6 +20,8 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.logging.LoggingHandler;
 import se.laz.casual.network.CasualNWMessageDecoder;
 import se.laz.casual.network.CasualNWMessageEncoder;
+import se.laz.casual.network.InboundDeactivatedContext;
+import se.laz.casual.network.InboundTopologyUpdateContext;
 import se.laz.casual.network.LogLevelProvider;
 
 import java.net.InetSocketAddress;
@@ -66,6 +68,11 @@ public final class CasualServer
                     ProtocolVersionValueHolder protocolVersionValueHolder = ProtocolVersionValueHolder.of();
                     CasualMessageHandler messageHandler = CasualMessageHandler.of(ci.getFactory(), ci.getXaTerminator(), ci.getWorkManager(), ci.getInboundTransactionRegistry(), protocolVersionValueHolder);
                     ch.pipeline().addLast(CasualNWMessageDecoder.of(protocolVersionValueHolder), CasualNWMessageEncoder.of(), messageHandler, exceptionHandler);
+                    ch.closeFuture().addListener(f -> {
+                        InboundDeactivatedContext.remove(ch);
+                        InboundTopologyUpdateContext.remove(ch);
+                        ci.getInboundTransactionRegistry().remove(ch.id());
+                    });
                     if(ci.isLogHandlerEnabled())
                     {
                         ch.pipeline().addFirst(LOG_HANDLER_NAME, new LoggingHandler(LogLevelProvider.INBOUND_LOGGING_LEVEL));
