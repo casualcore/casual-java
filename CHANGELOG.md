@@ -1,6 +1,12 @@
 # Changelog
 This is the changelog for *casual java* and all changes are listed in this document.
 
+## [3.8.6] - 2026-12-15
+
+### feat: bump netty and gson versions ([#248](https://github.com/casualcore/casual-java/issues/248))
+* netty bumped to 4.1.142.Final 
+* gson bumped to 2.15.0
+
 ## [3.8.5] - 2026-12-15
 
 ### fix: casual inbound transaction registry detached set race ([#247](https://github.com/casualcore/casual-java/issues/247))
