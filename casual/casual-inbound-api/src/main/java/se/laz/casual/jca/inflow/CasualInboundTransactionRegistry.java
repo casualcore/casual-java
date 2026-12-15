@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, The casual project. All rights reserved.
+ * Copyright (c) 2025 - 2026, The casual project. All rights reserved.
  *
  * This software is licensed under the MIT license, https://opensource.org/licenses/MIT
  */
@@ -25,7 +25,11 @@ public class CasualInboundTransactionRegistry
         Objects.requireNonNull(channelId, CHANNEL_ID_CAN_NOT_BE_NULL);
         Objects.requireNonNull(key, "key can not be null");
         log.finest(() -> "adding transaction " + key + " for channel id: " + channelId + " to inbound transaction registry");
-        transactions.computeIfAbsent(channelId, id -> ConcurrentHashMap.newKeySet()).add(key);
+        transactions.compute(channelId, (id, set) -> {
+            Set<XidKey> target = set == null ? ConcurrentHashMap.newKeySet() : set;
+            target.add(key);
+            return target;
+        });
     }
     public void remove(ChannelId channelId, XidKey key)
     {

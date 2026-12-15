@@ -1,6 +1,26 @@
 # Changelog
 This is the changelog for *casual java* and all changes are listed in this document.
 
+## [3.8.5] - 2026-12-15
+
+### fix: casual inbound transaction registry detached set race ([#247](https://github.com/casualcore/casual-java/issues/247))
+Before:
+* concurrent `add()` and `remove()` on the same channel in
+`CasualInboundTransactionRegistry`
+could insert an XID into a detached set after `remove()` deleted the
+emptied entry
+* clean peer disconnects (TCP `FIN`) on `CasualServer` and
+`ReverseInboundServerImpl`, as well
+as `ReverseInboundServerImpl.deactivate()`, did not clear
+`CasualInboundTransactionRegistry`,
+      which could leave orphaned entries and stall graceful shutdown
+
+The fix updates `CasualInboundTransactionRegistry.add()` to use atomic
+`Map.compute()` and
+ensures `CasualServer` and `ReverseInboundServerImpl` unconditionally
+clean up inbound contexts
+and `CasualInboundTransactionRegistry` when a channel closes.
+
 ## [3.8.4] - 2026-12-08
 
 ### fix: outbound issueAsyncCall ([#244](https://github.com/casualcore/casual-java/issues/244))
