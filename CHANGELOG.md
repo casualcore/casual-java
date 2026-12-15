@@ -1,6 +1,12 @@
 # Changelog
 This is the changelog for *casual java* and all changes are listed in this document.
 
+## [3.8.7] - 2026-12-15
+
+### fix: issue with startup mode in config file [#245](https://github.com/casualcore/casual-java/issues/245) ([#249](https://github.com/casualcore/casual-java/issues/249))
+- Replace Mode enum with string, to remove dependency on gson specific
+annotations for marshalling.
+
 ## [3.8.6] - 2026-12-15
 
 ### feat: bump netty and gson versions ([#248](https://github.com/casualcore/casual-java/issues/248))

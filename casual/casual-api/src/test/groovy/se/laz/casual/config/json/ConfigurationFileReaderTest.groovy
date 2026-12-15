@@ -10,6 +10,11 @@ import se.laz.casual.config.ConfigurationDefaults
 import se.laz.casual.config.ConfigurationOptions
 import se.laz.casual.config.ConfigurationStore
 import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
 
 import static se.laz.casual.config.ConfigurationDefaults.DOMAIN_NAME_DEFAULT
 import static se.laz.casual.config.ConfigurationDefaults.EVENT_SERVER_ENABLED_DEFAULT
@@ -30,6 +35,8 @@ import static se.laz.casual.config.ConfigurationDefaults.USE_EPOLL_DEFAULT
 
 class ConfigurationFileReaderTest extends Specification
 {
+    @TempDir
+    Path tempDir
 
     ConfigurationStore store;
     ConfigurationFileReader instance
@@ -135,6 +142,22 @@ class ConfigurationFileReaderTest extends Specification
         "casual-config-inbound-discover.json"      || se.laz.casual.config.Mode.DISCOVER  | USE_EPOLL_DEFAULT | INBOUND_STARTUP_INITIAL_DELAY_DEFAULT | ["service1", "service2"]
         "casual-config-inbound-epoll.json"         || INBOUND_STARTUP_MODE_DEFAULT        | true              | INBOUND_STARTUP_INITIAL_DELAY_DEFAULT | INBOUND_START_SERVICES_DEFAULT
         "casual-config-inbound-initial-delay.json" || INBOUND_STARTUP_MODE_DEFAULT        | USE_EPOLL_DEFAULT | 30L                                   | INBOUND_START_SERVICES_DEFAULT
+    }
+
+    def "Read file with invalid inbound startup mode throws IllegalArgumentException"()
+    {
+        given:
+        Path configFile = tempDir.resolve( "casual-config-invalid-mode.json" )
+        Files.writeString( configFile, """{"inbound":{"startup":{"mode":"${invalidMode}"}}}""", StandardCharsets.UTF_8 )
+
+        when:
+        instance.populateStoreFromFile( configFile.toString() )
+
+        then:
+        thrown IllegalArgumentException
+
+        where:
+        invalidMode << [ "invalid", "DISCOVER", "" ]
     }
 
     def "Read file outbound, store updated"()

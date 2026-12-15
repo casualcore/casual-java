@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, The casual project. All rights reserved.
+ * Copyright (c) 2024 - 2026, The casual project. All rights reserved.
  *
  * This software is licensed under the MIT license, https://opensource.org/licenses/MIT
  */
@@ -7,11 +7,12 @@
 package se.laz.casual.config.json
 
 import se.laz.casual.api.external.json.JsonProviderFactory
+import se.laz.casual.config.Mode
 import spock.lang.Specification
 
 class StartupTest extends Specification
 {
-    Mode mode = Mode.DISCOVER
+    String mode = Mode.Constants.DISCOVER
     List<String> services = ["myservice","other-service"]
 
     Startup instance
@@ -32,7 +33,7 @@ class StartupTest extends Specification
     {
         when:
         Startup instance2 = Startup.newBuilder( instance ).build()
-        Startup instance3 = Startup.newBuilder(  ).withMode(Mode.IMMEDIATE  ).build(  )
+        Startup instance3 = Startup.newBuilder(  ).withMode( Mode.Constants.IMMEDIATE ).build(  )
 
         then:
         instance == instance
@@ -51,8 +52,8 @@ class StartupTest extends Specification
         List<String> s2 = [ "s2", "s3", "s1" ]
 
         when:
-        Startup instance2 = Startup.newBuilder(  ).withMode( Mode.DISCOVER ).withServices( s1 ).build(  )
-        Startup instance3 = Startup.newBuilder(  ).withMode( Mode.DISCOVER ).withServices( s2 ).build(  )
+        Startup instance2 = Startup.newBuilder(  ).withMode( Mode.Constants.DISCOVER ).withServices( s1 ).build(  )
+        Startup instance3 = Startup.newBuilder(  ).withMode( Mode.Constants.DISCOVER ).withServices( s2 ).build(  )
 
         then:
         instance3 == instance2
