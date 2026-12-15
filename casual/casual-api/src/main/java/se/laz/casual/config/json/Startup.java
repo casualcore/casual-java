@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021 - 2024, The casual project. All rights reserved.
+ * Copyright (c) 2021 - 2026, The casual project. All rights reserved.
  *
  * This software is licensed under the MIT license, https://opensource.org/licenses/MIT
  */
@@ -13,7 +13,7 @@ import java.util.Objects;
 
 class Startup
 {
-    private final Mode mode;
+    private final String mode;
     private final List<String> services;
 
     private Startup( Builder builder )
@@ -22,7 +22,7 @@ class Startup
         this.services = builder.services;
     }
 
-    public Mode getMode()
+    public String getMode()
     {
         return mode;
     }
@@ -44,7 +44,7 @@ class Startup
             return false;
         }
         Startup startup = (Startup) o;
-        return mode == startup.mode && Objects.equals( services, startup.services );
+        return Objects.equals( mode, startup.mode ) && Objects.equals( services, startup.services );
     }
 
     @Override
@@ -74,10 +74,10 @@ class Startup
 
     public static final class Builder
     {
-        private Mode mode;
+        private String mode;
         private List<String> services = new ArrayList<>();
 
-        public Builder withMode( Mode mode )
+        public Builder withMode( String mode )
         {
             this.mode = mode;
             return this;

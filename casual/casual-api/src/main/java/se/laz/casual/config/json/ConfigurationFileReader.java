@@ -10,6 +10,7 @@ import se.laz.casual.api.external.json.JsonProviderFactory;
 import se.laz.casual.config.ConfigurationException;
 import se.laz.casual.config.ConfigurationOptions;
 import se.laz.casual.config.ConfigurationStore;
+import se.laz.casual.config.Mode;
 
 import java.io.FileReader;
 import java.io.IOException;
@@ -164,7 +165,7 @@ public class ConfigurationFileReader
 
         if( startup.getMode() != null )
         {
-            se.laz.casual.config.Mode m = se.laz.casual.config.Mode.fromName( startup.getMode().getName() );
+            Mode m = Mode.fromName( startup.getMode() );
             store.put( ConfigurationOptions.CASUAL_INBOUND_STARTUP_MODE, m );
         }
 
